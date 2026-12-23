@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import { getDependencies } from '../src/config.ts';
 import { detectPackageManager, emptyDir, formatTargetDir, isDirEmpty, isInside, toValidPackageName, writeFile } from '../src/utils.ts';
+import { createPlan } from '../src/scaffold.ts';
 import { compareVersions, isTemplate, isValidPackageName, satisfiesCaret } from '../src/validations.ts';
 
 test('formatTargetDir removes trailing slashes and surrounding whitespace', () => {
@@ -113,4 +114,38 @@ test('isInside compares paths and not only their text', () => {
   assert.ok(isInside(path.join(root, '..c'), root));
   assert.ok(!isInside(path.resolve('/a/bc'), root));
   assert.ok(!isInside(path.resolve('/a'), root));
+});
+
+test('the scripts and the files follow the version of Yarn', () => {
+  const plan = (packageManagerVersion: string) =>
+    createPlan({
+      targetDir: 'lib',
+      root: path.resolve('lib'),
+      packageName: 'lib',
+      template: 'library',
+      overwrite: false,
+      features: {
+        test: true,
+        lint: true,
+        format: true,
+        git: true,
+        gitCommit: true,
+        ci: true,
+        docker: false,
+        env: false,
+        install: false,
+        license: false,
+      },
+      packageManager: 'yarn',
+      packageManagerVersion,
+      author: 'Ada',
+    });
+  const read = (version: string, name: string) => plan(version).find((file) => file.path === name)?.content;
+
+  assert.match(read('1.22.22', 'package.json') ?? '', /publint --strict --pack npm/);
+  assert.match(read('1.22.22', '.github/workflows/ci.yml') ?? '', /yarn install --frozen-lockfile/);
+  assert.equal(read('1.22.22', '.yarnrc.yml'), undefined);
+  assert.doesNotMatch(read('4.19.0', 'package.json') ?? '', /--pack/);
+  assert.match(read('4.19.0', '.github/workflows/ci.yml') ?? '', /yarn install --immutable/);
+  assert.match(read('4.19.0', '.yarnrc.yml') ?? '', /node-modules/);
 });

@@ -71,8 +71,11 @@ export function resolveTemplate(template: string): { dir: string; custom: boolea
   return { dir: resolved, custom: true };
 }
 
-function getScripts({ features, packageManager }: Answers, isLibrary: boolean): Record<string, string> {
+function getScripts({ features, packageManager }: Answers, isLibrary: boolean, manager: Manager): Record<string, string> {
   const checks = ['type-check', ...(features.lint ? ['lint'] : []), ...(features.format ? ['format:check'] : []), ...(features.test ? ['test'] : [])];
+  // publint cannot read what the `pack` command of Yarn 1 creates
+  const isYarn1 = manager.name === 'yarn' && !isModernYarn(manager);
+  const checkPackage = `publint --strict${isYarn1 ? ' --pack npm' : ''}`;
   const run = (scripts: string[]): string => scripts.map((script) => `${packageManager} run ${script}`).join(' && ');
 
   return {
@@ -84,7 +87,7 @@ function getScripts({ features, packageManager }: Answers, isLibrary: boolean): 
     ...(features.test ? { test: 'vitest run', 'test:watch': 'vitest' } : {}),
     ...(features.lint ? { lint: 'oxlint', 'lint:fix': 'oxlint --fix' } : {}),
     ...(features.format ? { format: 'oxfmt', 'format:check': 'oxfmt --check' } : {}),
-    ...(isLibrary ? { 'check:package': 'publint --strict', prepublishOnly: run(['check', 'build', 'check:package']) } : {}),
+    ...(isLibrary ? { 'check:package': checkPackage, prepublishOnly: run(['check', 'build', 'check:package']) } : {}),
   };
 }
 
@@ -117,7 +120,7 @@ function createManifest(answers: Answers, templateDir: string, manager: Manager)
     version: source.version ?? '0.1.0',
     ...(isLibrary ? {} : { private: true }),
     ...(isLibrary && features.license ? { license: 'MIT', author: answers.author } : {}),
-    scripts: { ...getScripts(answers, isLibrary), ...own('scripts') },
+    scripts: { ...getScripts(answers, isLibrary, manager), ...own('scripts') },
     engines: source.engines ?? { node: `>=${MIN_NODE_VERSION}` },
   };
   if (Object.keys(allDependencies).length > 0) manifest.dependencies = ordered(allDependencies);
