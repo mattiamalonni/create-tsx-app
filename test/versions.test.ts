@@ -32,10 +32,10 @@ test('resolves latest versions from the configured registry and keeps failures o
   });
 
   const versions = await resolveLatestVersions(['alpha', '@scope/beta', 'missing']);
-  assert.deepEqual(versions, { alpha: '^9.9.9', '@scope/beta': '^9.9.9' });
+  assert.deepEqual(versions, { alpha: '9.9.9', '@scope/beta': '9.9.9' });
 });
 
-test('refreshPlanVersions rewrites only packages resolved from the registry', async (t) => {
+test('refreshPlanVersions keeps what is not compatible with the template', async (t) => {
   const previous = process.env.npm_config_registry;
   process.env.npm_config_registry = await registry(t);
   t.after(() => {
@@ -46,13 +46,15 @@ test('refreshPlanVersions rewrites only packages resolved from the registry', as
   const plan = [
     {
       path: 'package.json',
-      content: JSON.stringify({ dependencies: { alpha: '^1.0.0', missing: '^2.0.0' } }),
+      content: JSON.stringify({ dependencies: { alpha: '^9.1.0', major: '^8.0.0', missing: '^2.0.0', workspace: 'workspace:*' } }),
     },
   ];
 
   const result = await refreshPlanVersions(plan);
-  assert.deepEqual(result, { resolved: 1, failed: 1 });
+  assert.deepEqual(result, { resolved: 3, failed: 1, newer: ['major 9.9.9'] });
   const manifest = JSON.parse(plan[0]?.content ?? '{}') as { dependencies: Record<string, string> };
   assert.equal(manifest.dependencies.alpha, '^9.9.9');
+  assert.equal(manifest.dependencies.major, '^8.0.0');
   assert.equal(manifest.dependencies.missing, '^2.0.0');
+  assert.equal(manifest.dependencies.workspace, 'workspace:*');
 });

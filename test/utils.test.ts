@@ -5,18 +5,21 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { getDependencies } from '../src/config.ts';
-import { copy, emptyDir, formatTargetDir, isDirEmpty, toValidPackageName, writeFile } from '../src/utils.ts';
-import { compareVersions, isTemplate, isValidPackageName } from '../src/validations.ts';
+import { detectPackageManager, emptyDir, formatTargetDir, isDirEmpty, isInside, toValidPackageName, writeFile } from '../src/utils.ts';
+import { compareVersions, isTemplate, isValidPackageName, satisfiesCaret } from '../src/validations.ts';
 
 test('formatTargetDir removes trailing slashes and surrounding whitespace', () => {
   assert.equal(formatTargetDir('  my-app///  '), 'my-app');
   assert.equal(formatTargetDir('.'), '.');
+  assert.equal(formatTargetDir('/'), '/');
 });
 
 test('toValidPackageName produces npm-compatible names', () => {
   assert.equal(toValidPackageName('My Cool App'), 'my-cool-app');
   assert.equal(toValidPackageName('..weird__name'), 'weird-name');
+  assert.equal(toValidPackageName('Perché no'), 'perche-no');
   assert.equal(toValidPackageName('---'), 'tsx-app');
+  assert.equal(toValidPackageName('日本'), 'tsx-app');
   assert.equal(toValidPackageName(undefined, '/tmp/Example API'), 'example-api');
   assert.ok(isValidPackageName(toValidPackageName('Hello World!')));
 });
@@ -36,19 +39,32 @@ test('compareVersions understands multi-digit parts', () => {
 });
 
 test('dependency manifest follows the selected template and features', () => {
-  const base = { lint: false, format: false, git: false, gitCommit: true, ci: false, docker: false, env: false, install: false, license: false };
+  const base = {
+    test: false,
+    lint: false,
+    format: false,
+    git: false,
+    gitCommit: true,
+    ci: false,
+    docker: false,
+    env: false,
+    install: false,
+    license: false,
+  };
 
   assert.deepEqual(getDependencies('basic', base).dependencies, {});
   assert.ok('express' in getDependencies('express', base).dependencies);
   assert.ok('fastify' in getDependencies('fastify', base).dependencies);
-  assert.ok(!('dotenv' in getDependencies('basic', base).dependencies));
-  assert.ok('dotenv' in getDependencies('basic', { ...base, env: true }).dependencies);
+  assert.ok('hono' in getDependencies('hono', base).dependencies);
+  assert.ok('tsdown' in getDependencies('library', base).devDependencies);
+  assert.ok(!('supertest' in getDependencies('express', base).devDependencies));
+  assert.ok('supertest' in getDependencies('express', { ...base, test: true }).devDependencies);
   assert.ok('oxlint' in getDependencies('basic', { ...base, lint: true }).devDependencies);
   assert.ok('oxfmt' in getDependencies('basic', { ...base, format: true }).devDependencies);
   assert.ok(!('oxlint' in getDependencies('basic', { ...base, format: true }).devDependencies));
 });
 
-test('filesystem helpers preserve .git and copy nested directories', () => {
+test('emptyDir preserves .git', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'create-tsx-app-utils-'));
   const target = path.join(root, 'target');
   fs.mkdirSync(path.join(target, '.git'), { recursive: true });
@@ -63,11 +79,38 @@ test('filesystem helpers preserve .git and copy nested directories', () => {
   assert.equal(fs.existsSync(path.join(target, '.git', 'config')), true);
   assert.equal(fs.existsSync(path.join(target, 'keep')), false);
 
-  const source = path.join(root, 'source');
-  fs.mkdirSync(path.join(source, 'nested'), { recursive: true });
-  writeFile(path.join(source, 'nested', 'file.txt'), 'content');
-  copy(source, target);
-  assert.equal(fs.readFileSync(path.join(target, 'nested', 'file.txt'), 'utf-8'), 'content');
-
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('satisfiesCaret follows the rules of npm', () => {
+  for (const [version, range, expected] of [
+    ['1.2.3', '^1.2.3', true],
+    ['1.9.0', '^1.2.3', true],
+    ['1.2.2', '^1.2.3', false],
+    ['2.0.0', '^1.2.3', false],
+    ['1.3.0-beta.1', '^1.2.3', false],
+    ['0.84.5', '^0.84.0', true],
+    ['0.85.0', '^0.84.0', false],
+    ['0.0.4', '^0.0.3', false],
+    ['1.0.0', '^0.9.2', false],
+  ] as const) {
+    assert.equal(satisfiesCaret(version, range), expected, `${version} ${range}`);
+  }
+});
+
+test('detectPackageManager reads the program that runs the command', () => {
+  assert.equal(detectPackageManager('pnpm/10.1.0 npm/? node/v22.18.0 darwin arm64'), 'pnpm');
+  assert.equal(detectPackageManager('yarn/1.22.22 npm/? node/v22.18.0 darwin arm64'), 'yarn');
+  assert.equal(detectPackageManager('bun/1.3.0 npm/? node/v22.18.0 darwin arm64'), 'bun');
+  assert.equal(detectPackageManager('npm/10.9.4 node/v22.18.0 darwin arm64 workspaces/false'), 'npm');
+  assert.equal(detectPackageManager(''), 'npm');
+});
+
+test('isInside compares paths and not only their text', () => {
+  const root = path.resolve('/a/b');
+  assert.ok(isInside(root, root));
+  assert.ok(isInside(path.join(root, 'c'), root));
+  assert.ok(isInside(path.join(root, '..c'), root));
+  assert.ok(!isInside(path.resolve('/a/bc'), root));
+  assert.ok(!isInside(path.resolve('/a'), root));
 });

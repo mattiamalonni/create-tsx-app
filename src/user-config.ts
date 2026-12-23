@@ -7,6 +7,7 @@ export interface UserConfig {
   packageManager?: string;
   scope?: string;
   author?: string;
+  test?: boolean;
   lint?: boolean;
   format?: boolean;
   git?: boolean;
@@ -20,9 +21,9 @@ export interface UserConfig {
   overwrite?: boolean;
 }
 
-const CONFIG_FILES = ['create-tsx-app.config.ts', 'create-tsx-app.config.mts'] as const;
+const CONFIG_FILES = ['create-tsx-app.config.ts', 'create-tsx-app.config.mts', 'create-tsx-app.config.js', 'create-tsx-app.config.mjs'] as const;
 
-const BOOLEAN_KEYS = ['lint', 'format', 'git', 'gitCommit', 'ci', 'docker', 'env', 'install', 'license', 'offline', 'overwrite'] as const;
+const BOOLEAN_KEYS = ['test', 'lint', 'format', 'git', 'gitCommit', 'ci', 'docker', 'env', 'install', 'license', 'offline', 'overwrite'] as const;
 const STRING_KEYS = ['template', 'packageManager', 'scope', 'author'] as const;
 
 function normalize(value: unknown): UserConfig {
@@ -30,11 +31,13 @@ function normalize(value: unknown): UserConfig {
   const source = value as Record<string, unknown>;
   const config: UserConfig = {};
 
-  for (const key of BOOLEAN_KEYS) {
-    if (typeof source[key] === 'boolean') config[key] = source[key];
-  }
-  for (const key of STRING_KEYS) {
-    if (typeof source[key] === 'string') config[key] = source[key];
+  for (const [name, option] of Object.entries(source)) {
+    if (option === undefined) continue;
+    const isBoolean = (BOOLEAN_KEYS as readonly string[]).includes(name);
+    const isString = (STRING_KEYS as readonly string[]).includes(name);
+    if (!isBoolean && !isString) throw new Error(`"${name}" is not an option`);
+    if (typeof option !== (isBoolean ? 'boolean' : 'string')) throw new Error(`"${name}" must be a ${isBoolean ? 'boolean' : 'string'}`);
+    Object.assign(config, { [name]: option });
   }
 
   return config;
@@ -50,8 +53,8 @@ export async function loadUserConfig(cwd: string): Promise<UserConfig> {
       const imported = (await import(pathToFileURL(fullPath).href)) as { default?: unknown };
       return normalize(imported.default);
     } catch (error) {
-      console.warn(`Could not load ${file}: ${error instanceof Error ? error.message : 'Unknown error'}`);
-      return {};
+      // Going on would create a project that ignores the choices of the team
+      throw new Error(`Could not load ${file}: ${error instanceof Error ? error.message : 'Unknown error'}`, { cause: error });
     }
   }
 

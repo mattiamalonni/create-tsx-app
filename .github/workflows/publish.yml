@@ -2,11 +2,11 @@ name: Publish to npm
 
 on:
   release:
-    types: [created]
+    types: [published]
 
 permissions:
   contents: read
-  id-token: write # npm trusted publishing (OIDC), no long-lived token needed
+  id-token: write # npm trusted publishing
 
 jobs:
   publish:
@@ -16,14 +16,16 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
-          cache: npm
-      - name: Upgrade npm for OIDC trusted publishing
-        run: npm install -g npm@latest
+          registry-url: https://registry.npmjs.org
+      - name: Check that the tag matches the version
+        run: test "${GITHUB_REF_NAME#v}" = "$(node -p "require('./package.json').version")"
       - run: npm ci
-      - run: npm run check
-      - name: Verify the release tag matches package.json
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: test "$RELEASE_TAG" = "v$(node -p "require('./package.json').version")"
-      - run: npm publish --provenance --access public
+      # The prepublishOnly script runs every check and builds the package.
+      - name: Publish, unless this version is already on npm
+        run: |
+          PACKAGE=$(node -p "const p = require('./package.json'); p.name + '@' + p.version")
+          if [ -n "$(npm view "$PACKAGE" version 2>/dev/null)" ]; then
+            echo "$PACKAGE is already published"
+          else
+            npm publish --access public
+          fi

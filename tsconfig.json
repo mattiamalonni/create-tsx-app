@@ -1,9 +1,9 @@
 {
-  "include": ["build.config.ts", "oxlint.config.ts", "oxfmt.config.ts", "src", "test"],
+  "include": ["tsdown.config.ts", "oxlint.config.ts", "oxfmt.config.ts", "src", "test"],
   "exclude": ["templates/**/*", "dist/**/*", "node_modules/**/*"],
   "compilerOptions": {
-    "target": "ES2022",
-    "lib": ["ES2022"],
+    "target": "ES2023",
+    "lib": ["ES2023"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,

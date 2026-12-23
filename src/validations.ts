@@ -1,6 +1,6 @@
 /** Shared validators, with no external dependencies and no side effects. */
 
-export const VALID_TEMPLATES = ['basic', 'express', 'fastify'] as const;
+export const VALID_TEMPLATES = ['basic', 'express', 'fastify', 'hono', 'library'] as const;
 export type Template = (typeof VALID_TEMPLATES)[number];
 
 /** Minimum Node version required by the CLI (kept in sync with `engines.node`). */
@@ -16,7 +16,7 @@ export function isValidPackageName(name: string): boolean {
 
 function parseVersion(version: string): number[] {
   return version
-    .replace(/^v/, '')
+    .replace(/^[v^~]/, '')
     .split('.')
     .map((part) => Number.parseInt(part, 10) || 0);
 }
@@ -31,6 +31,19 @@ export function compareVersions(a: string, b: string): number {
   }
 
   return 0;
+}
+
+/** Whether a version follows a range such as `^1.2.3`. */
+export function satisfiesCaret(version: string, range: string): boolean {
+  if (version.includes('-') || compareVersions(version, range) < 0) return false;
+  const current = parseVersion(version);
+  const minimum = parseVersion(range);
+  // The first number that is not zero cannot change
+  const fixed = Math.max(
+    minimum.findIndex((part) => part !== 0),
+    0,
+  );
+  return minimum.slice(0, fixed + 1).every((part, index) => part === current[index]);
 }
 
 export function validateNodeVersion(): { isValid: boolean; currentVersion: string; requiredVersion: string } {

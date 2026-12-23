@@ -1,99 +1,90 @@
+#!/usr/bin/env node
+import path from 'node:path';
+
 import * as prompts from '@clack/prompts';
 
-import cli from './cli';
-import { completionScript, isShell, SHELLS } from './completion';
-import { TEMPLATE_DESCRIPTIONS } from './config';
-import { VALID_TEMPLATES } from './validations';
-import { refreshPlanVersions } from './versions';
-import { initGit, installDependencies } from './install';
-import { collectAnswers } from './prompts';
-import { createPlan, scaffold } from './scaffold';
-import { detectPackageManager } from './utils';
-import { loadUserConfig } from './user-config';
-import { validateNodeVersion } from './validations';
+import { helpText, parseCli, versionText, type ParsedCli } from './cli.ts';
+import { completionScript, isShell, SHELLS } from './completion.ts';
+import { TEMPLATE_DESCRIPTIONS } from './config.ts';
+import { initGit, installDependencies } from './install.ts';
+import { collectAnswers, UsageError } from './prompts.ts';
+import { createPlan, scaffold } from './scaffold.ts';
+import { loadUserConfig } from './user-config.ts';
+import { isDirEmpty } from './utils.ts';
+import { validateNodeVersion, VALID_TEMPLATES } from './validations.ts';
+import { refreshPlanVersions } from './versions.ts';
 
-function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : 'Unknown error';
+/** Answers to the options that only print something. */
+function printInformation({ options }: ParsedCli): boolean {
+  if (options.help) console.log(helpText());
+  else if (options.version) console.log(versionText());
+  else if (options.listTemplates) {
+    const width = Math.max(...VALID_TEMPLATES.map((template) => template.length));
+    for (const template of VALID_TEMPLATES) console.log(`${template.padEnd(width)}  ${TEMPLATE_DESCRIPTIONS[template]}`);
+    console.log('\nUse --template <name>, or the path of a directory with your own template.');
+  } else if (options.completion !== undefined) {
+    if (!isShell(options.completion)) throw new UsageError(`Unsupported shell "${options.completion}". Available: ${SHELLS.join(', ')}.`);
+    process.stdout.write(completionScript(options.completion));
+  } else return false;
+  return true;
 }
 
-async function init(): Promise<void> {
-  if (cli.options.completion !== undefined) {
-    if (!isShell(cli.options.completion)) {
-      console.error(`Unsupported shell "${cli.options.completion}". Available: ${SHELLS.join(', ')}.`);
-      process.exit(1);
-    }
-    process.stdout.write(completionScript(cli.options.completion));
-    return;
-  }
-
-  if (cli.options.listTemplates) {
-    for (const template of VALID_TEMPLATES) {
-      console.log(`${template.padEnd(9)} ${TEMPLATE_DESCRIPTIONS[template]}`);
-    }
-    console.log('\nUse --template <name> or pass a path to a local template directory.');
-    return;
-  }
+async function main(cli: ParsedCli): Promise<void> {
+  if (printInformation(cli)) return;
 
   const node = validateNodeVersion();
   if (!node.isValid) {
-    prompts.log.error(`Node.js >= ${node.requiredVersion} is required (found ${node.currentVersion}). Update it at https://nodejs.org/`);
-    process.exit(1);
+    throw new UsageError(`Node.js ${node.requiredVersion} or later is required, and this is ${node.currentVersion}. Update it at https://nodejs.org`);
   }
 
-  prompts.intro('create-tsx-app — scaffold a TypeScript project in seconds');
-
+  prompts.intro('create-tsx-app');
   const config = await loadUserConfig(process.cwd());
-  const answers = await collectAnswers(cli, detectPackageManager(), config);
-  const { targetDir, template, features, packageManager } = answers;
+  const answers = await collectAnswers(cli, config);
+  const { root, targetDir, template, features, packageManager } = answers;
+  const plan = createPlan(answers);
 
-  prompts.log.step(`${cli.options.dryRun ? 'Previewing' : 'Creating'} ${targetDir} (${template} template)...`);
-  try {
-    const plan = createPlan(answers);
-    if (cli.options.dryRun) {
-      for (const file of plan) prompts.log.info(`  ${file.path}`);
-      prompts.outro(`Dry run: ${plan.length} files would be created in ${targetDir}. Nothing was written.`);
-      return;
-    }
-
-    const offline = cli.options.offline ?? config.offline ?? false;
-    if (features.install && !offline) {
-      const spinner = prompts.spinner();
-      spinner.start('Resolving latest dependency versions...');
-      const { resolved, failed } = await refreshPlanVersions(plan);
-      spinner.stop(`Resolved ${resolved} dependency versions from the registry.`);
-      if (failed > 0) prompts.log.warn(`${failed} version lookup(s) failed; bundled ranges were kept for those packages.`);
-    }
-
-    scaffold(answers, plan);
-  } catch (error) {
-    prompts.log.error(`Scaffolding failed: ${describeError(error)}`);
-    process.exit(1);
+  if (cli.options.dryRun) {
+    prompts.log.step(`${plan.length} files (${template} template):\n${plan.map((file) => `  ${file.path}`).join('\n')}`);
+    if (answers.overwrite && !isDirEmpty(root)) prompts.log.warn(`The files that are now in ${targetDir} would be removed.`);
+    prompts.outro('Nothing was written.');
+    return;
   }
 
-  prompts.log.info(
-    `Template: ${template} · package manager: ${packageManager} · Oxlint ${features.lint ? 'on' : 'off'} · Oxfmt ${features.format ? 'on' : 'off'} · CI ${features.ci ? 'on' : 'off'} · Docker ${features.docker ? 'on' : 'off'} · license ${features.license ? 'on' : 'off'} · .env ${features.env ? 'on' : 'off'}`,
-  );
-
-  const dependenciesReady = features.install ? installDependencies(answers) : false;
-  if (!features.install) {
-    prompts.log.info(`Dependency installation skipped. Run \`${packageManager} install\` in ${targetDir} when ready.`);
+  if (features.install && !(cli.options.offline ?? config.offline)) {
+    const spinner = prompts.spinner();
+    spinner.start('Looking for the latest versions...');
+    const { failed, newer } = await refreshPlanVersions(plan);
+    spinner.stop('Dependencies are up to date.');
+    if (failed > 0) prompts.log.warn(`The registry did not answer about ${failed} packages, which keep the version of the template.`);
+    if (newer.length > 0) prompts.log.info(`There are newer versions, not tested with this template yet: ${newer.join(', ')}.`);
   }
 
-  if (features.git) initGit(answers.root, features.gitCommit);
+  scaffold(answers, plan);
+  prompts.log.success(`${plan.length} files created in ${targetDir} (${template} template).`);
 
-  const nextSteps = dependenciesReady
-    ? `  1. cd ${targetDir}\n  2. ${packageManager} run dev\n  3. ${packageManager} run build`
-    : `  1. cd ${targetDir}\n  2. ${packageManager} install\n  3. ${packageManager} run dev`;
+  const isInstalled = features.install && (await installDependencies(answers));
+  if (features.git) initGit(root, features.gitCommit);
 
-  prompts.outro(`Project created in ${targetDir}.
-
-Next steps:
-${nextSteps}
-
-Happy coding!`);
+  const directory = path.relative(process.cwd(), root);
+  const steps = [
+    ...(directory ? [`cd ${/\s/.test(directory) ? `"${directory}"` : directory}`] : []),
+    ...(isInstalled ? [] : [`${packageManager} install`]),
+    `${packageManager} run dev`,
+  ];
+  prompts.outro(`Done. Next:\n\n${steps.map((step) => `     ${step}`).join('\n')}\n`);
 }
 
-init().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+try {
+  let cli: ParsedCli;
+  try {
+    cli = parseCli(process.argv.slice(2));
+  } catch (error) {
+    throw new UsageError(`${(error as Error).message.split('. To specify')[0]}\nRun with --help to see all the options.`);
+  }
+  await main(cli);
+} catch (error) {
+  prompts.log.error(error instanceof Error ? error.message : String(error), { output: process.stderr });
+  // The details help only if the error is a bug
+  if (process.env.DEBUG) console.error(error);
+  process.exitCode = 1;
+}

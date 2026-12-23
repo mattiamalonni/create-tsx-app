@@ -1,11 +1,13 @@
-import { cac } from 'cac';
+import { parseArgs, type ParseArgsConfig } from 'node:util';
 
-import pkg from '../package.json';
+import pkg from '../package.json' with { type: 'json' };
+import { OPTIONS } from './options.ts';
 
 export interface CliOptions {
   overwrite?: boolean;
   interactive?: boolean;
   template?: string;
+  test?: boolean;
   lint?: boolean;
   format?: boolean;
   git?: boolean;
@@ -32,42 +34,45 @@ export interface ParsedCli {
   options: CliOptions;
 }
 
-const cli = cac(pkg.name);
+const toCamelCase = (name: string): string => name.replace(/-(.)/g, (_, letter: string) => letter.toUpperCase());
 
-cli
-  .usage('<project-directory> [options]')
-  .version(pkg.version)
-  .help()
-  .option('-o, --overwrite', 'Overwrite the target directory without asking')
-  .option('-i, --interactive', 'Prompt for every option instead of using defaults')
-  .option('-y, --yes', 'Accept all defaults without prompting')
-  .option('-n, --dry-run', 'Show what would be created without writing anything')
-  .option('--offline', 'Use bundled dependency versions instead of querying the registry')
-  .option('-t, --template <template>', 'Built-in template (basic, express, fastify) or a local directory')
-  .option('-p, --package-manager <manager>', 'Package manager to use (npm, pnpm, yarn, bun)')
-  .option('-s, --scope <scope>', 'Publish the generated package under an npm scope')
-  .option('--completion <shell>', 'Print a completion script (bash, zsh, fish)')
-  .option('--list-templates', 'List the built-in templates')
-  .option('--license', 'Generate a MIT LICENSE file')
-  .option('--author <name>', 'Author used in the generated LICENSE')
-  .option('-l, --lint', 'Include Oxlint configuration (default: on)')
-  .option('-f, --format', 'Include Oxfmt configuration (default: on)')
-  .option('--git', 'Initialize a Git repository (default: on)')
-  .option('--git-commit', 'Create an initial commit (default: on)')
-  .option('--ci', 'Generate a GitHub Actions workflow')
-  .option('--docker', 'Generate a multi-stage Dockerfile and .dockerignore')
-  .option('--env', 'Create a .env file (default: on)')
-  .option('--install', 'Install dependencies (default: on)')
-  .example('create-tsx-app my-app')
-  .example('create-tsx-app my-app --template express')
-  .example('create-tsx-app my-app --interactive')
-  .example('create-tsx-app my-app --no-lint --no-format --no-install');
+/** Reads the arguments of the command, and throws an error if one is unknown or needs a value. */
+export function parseCli(argv: string[]): ParsedCli {
+  const options: NonNullable<ParseArgsConfig['options']> = {};
+  for (const { name, alias, value } of OPTIONS) {
+    options[name] = { type: value ? 'string' : 'boolean', ...(alias ? { short: alias } : {}) };
+  }
 
-const parsed = cli.parse();
+  const { values, positionals } = parseArgs({ args: argv, options, allowPositionals: true, allowNegative: true });
+  const empty = Object.keys(values).find((name) => values[name] === '');
+  if (empty) throw new Error(`Option '--${empty}' needs a value.`);
+  if (positionals.length > 1) throw new Error(`Only one directory is allowed, but there are ${positionals.length}: ${positionals.join(', ')}.`);
 
-if (parsed.options.help || parsed.options.version) {
-  // `cac` has already printed the help/version text.
-  process.exit(0);
+  return { args: positionals, options: Object.fromEntries(Object.entries(values).map(([name, value]) => [toCamelCase(name), value])) };
 }
 
-export default parsed as ParsedCli;
+export const versionText = (): string => `${pkg.name}/${pkg.version} ${process.platform}-${process.arch} node-${process.version}`;
+
+export function helpText(): string {
+  const rows = OPTIONS.map(({ name, alias, value, description }) => [
+    `${alias ? `-${alias},` : '   '} --${name}${value ? ` <${value}>` : ''}`,
+    description,
+  ]);
+  const width = Math.max(...rows.map(([usage = '']) => usage.length));
+  return `${pkg.name} ${pkg.version}
+
+Usage:
+  npm create tsx-app@latest [directory] -- [options]
+  npx ${pkg.name}@latest [directory] [options]
+
+Options:
+${rows.map(([usage = '', description = '']) => `  ${usage.padEnd(width)}  ${description}`).join('\n')}
+
+Add --no- to turn an option off, such as --no-lint.
+
+Examples:
+  ${pkg.name} my-app
+  ${pkg.name} my-api --template hono --docker --ci
+  ${pkg.name} my-app --interactive
+  ${pkg.name} my-app --no-lint --no-format --no-install`;
+}

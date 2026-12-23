@@ -2,124 +2,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type { Answers } from './prompts';
-import { getDependencies } from './config';
-import { copy, emptyDir, writeFile } from './utils';
-import { isTemplate } from './validations';
-import type { PackageManager } from './utils';
+import { getDependencies, TEMPLATE_KINDS, VITE_VERSION } from './config.ts';
+import {
+  ciWorkflow,
+  DOCKERIGNORE,
+  dockerfile,
+  isModernYarn,
+  licenseFile,
+  OXFMT_CONFIG,
+  OXLINT_CONFIG,
+  PNPM_WORKSPACE,
+  readme,
+  YARN_CONFIG,
+  type Manager,
+} from './generators.ts';
+import type { Answers } from './prompts.ts';
+import { emptyDir, writeFile } from './utils.ts';
+import { isTemplate, MIN_NODE_VERSION, VALID_TEMPLATES } from './validations.ts';
 
-const RENAMED_FILES: Record<string, string> = {
-  _gitignore: '.gitignore',
-  _env: '.env.example',
-};
-
-const OXLINT_CONFIG = `import { defineConfig } from 'oxlint';
-
-export default defineConfig({
-  categories: { correctness: 'error' },
-});
-`;
-
-const OXFMT_CONFIG = `import { defineConfig } from 'oxfmt';
-
-export default defineConfig({
-  printWidth: 150,
-  singleQuote: true,
-});
-`;
-
-function ciWorkflow(packageManager: PackageManager, features: Answers['features']): string {
-  const cache = packageManager === 'bun' ? '' : `          cache: ${packageManager}\n`;
-  const install = packageManager === 'npm' ? 'npm ci' : `${packageManager} install --frozen-lockfile`;
-  const checks = ['type-check', ...(features.lint ? ['lint'] : []), ...(features.format ? ['format:check'] : []), 'build'];
-
-  return `name: CI
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-
-jobs:
-  verify:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node: ['22.18.0', '24']
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: \${{ matrix.node }}
-${cache}      - run: ${install}
-${checks.map((script) => `      - run: ${packageManager} run ${script}`).join('\n')}
-`;
-}
-
-function dockerFiles(packageManager: PackageManager): { dockerfile: string; ignore: string } {
-  const image = packageManager === 'bun' ? 'oven/bun:1-alpine' : 'node:22-alpine';
-  const install = { npm: 'npm install', pnpm: 'pnpm install', yarn: 'yarn install', bun: 'bun install' }[packageManager];
-  const productionInstall = {
-    npm: 'npm install --omit=dev',
-    pnpm: 'pnpm install --prod',
-    yarn: 'yarn install --production',
-    bun: 'bun install --production',
-  }[packageManager];
-  const runBuild = `${packageManager} run build`;
-
-  return {
-    dockerfile: `FROM ${image} AS build
-WORKDIR /app
-COPY package.json ./
-RUN ${install}
-COPY . .
-RUN ${runBuild}
-
-FROM ${image} AS runtime
-WORKDIR /app
-ENV NODE_ENV=production
-COPY package.json ./
-RUN ${productionInstall}
-COPY --from=build /app/dist ./dist
-USER node
-EXPOSE 3000
-CMD ["node", "dist/index.js"]
-`,
-    ignore: `node_modules/
-dist/
-.git/
-.env
-.env.*
-!*.example
-*.log
-`,
-  };
-}
-
-function licenseFile(author: string): string {
-  return `MIT License
-
-Copyright (c) ${new Date().getFullYear()} ${author}
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-`;
-}
+/** npm renames or removes these files when it publishes a package. */
+const RENAMED_FILES: Record<string, string> = { _gitignore: '.gitignore', _env: '.env.example' };
+const IGNORED_FILES = new Set(['node_modules', '.git', '.DS_Store']);
 
 export interface FilePlan {
   path: string;
@@ -127,30 +30,28 @@ export interface FilePlan {
   source?: string;
 }
 
-/** oxfmt sorts package.json by default; emit the canonical order up front. */
+/** Oxfmt sorts package.json by default; emit the canonical order up front. */
 function ordered<T extends Record<string, unknown>>(value: T, preferred: string[] = []): T {
-  const keys = Object.keys(value).sort((left, right) => {
-    const leftIndex = preferred.indexOf(left);
-    const rightIndex = preferred.indexOf(right);
-    if (leftIndex !== -1 || rightIndex !== -1) {
-      return (leftIndex === -1 ? preferred.length : leftIndex) - (rightIndex === -1 ? preferred.length : rightIndex);
-    }
-    return left.localeCompare(right);
-  });
-
+  const position = (key: string): number => (preferred.includes(key) ? preferred.indexOf(key) : preferred.length);
+  const keys = Object.keys(value).toSorted((left, right) => position(left) - position(right) || (left < right ? -1 : 1));
   return Object.fromEntries(keys.map((key) => [key, value[key]])) as T;
 }
 
-function addSource(plan: FilePlan[], source: string, relative: string): void {
-  if (fs.statSync(source).isDirectory()) {
-    for (const entry of fs.readdirSync(source).sort()) addSource(plan, path.join(source, entry), path.join(relative, entry));
-    return;
-  }
-  plan.push({ path: relative, source });
+function listFiles(dir: string, relative = ''): FilePlan[] {
+  return fs
+    .readdirSync(path.join(dir, relative))
+    .toSorted()
+    .filter((name) => !IGNORED_FILES.has(name))
+    .flatMap((name) => {
+      const file = path.join(relative, name);
+      const source = path.join(dir, file);
+      // `posix`, so the paths of a plan are the same on every system
+      return fs.statSync(source).isDirectory() ? listFiles(dir, file) : [{ path: file.split(path.sep).join('/'), source }];
+    });
 }
 
 export function templatesDirectory(): string {
-  // Works both for the unbuild stub (source) and for the published bundle.
+  // It is next to both `src` and `dist`
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates');
 }
 
@@ -159,7 +60,7 @@ export function resolveTemplate(template: string): { dir: string; custom: boolea
 
   const resolved = path.resolve(process.cwd(), template);
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
-    throw new Error(`Template "${template}" is neither a built-in template nor an existing directory.`);
+    throw new Error(`Template "${template}" is neither a built-in template (${VALID_TEMPLATES.join(', ')}) nor an existing directory.`);
   }
   if (!fs.existsSync(path.join(resolved, 'package.json'))) {
     throw new Error(`Custom template "${template}" must contain a package.json.`);
@@ -170,96 +71,148 @@ export function resolveTemplate(template: string): { dir: string; custom: boolea
   return { dir: resolved, custom: true };
 }
 
-/** Computes every file that would be written, without touching the filesystem. */
-export function createPlan(answers: Answers): FilePlan[] {
-  const { packageName, template, features, author } = answers;
-  const { dir: templateDir, custom } = resolveTemplate(template);
-  const commonDir = path.join(templatesDirectory(), 'common');
+function getScripts({ features, packageManager }: Answers, isLibrary: boolean): Record<string, string> {
+  const checks = ['type-check', ...(features.lint ? ['lint'] : []), ...(features.format ? ['format:check'] : []), ...(features.test ? ['test'] : [])];
+  const run = (scripts: string[]): string => scripts.map((script) => `${packageManager} run ${script}`).join(' && ');
 
-  for (const [label, dir] of [
-    ['template', templateDir],
-    ['common', commonDir],
-  ] as const) {
-    if (!fs.existsSync(dir)) throw new Error(`${label} files not found at ${dir}. Reinstall create-tsx-app.`);
-  }
-
-  const plan: FilePlan[] = [];
-  const templateFiles = fs.readdirSync(templateDir).filter((file) => file !== 'package.json' && file !== 'README.md');
-  for (const file of templateFiles) addSource(plan, path.join(templateDir, file), file);
-
-  if (!custom) {
-    for (const file of fs.readdirSync(commonDir)) {
-      if (file === '_env' && !features.env) continue;
-      if (file === '_gitignore' && !features.git) continue;
-      addSource(plan, path.join(commonDir, file), RENAMED_FILES[file] ?? file);
-    }
-  }
-
-  if (features.lint) plan.push({ path: 'oxlint.config.ts', content: OXLINT_CONFIG });
-  if (features.format) plan.push({ path: 'oxfmt.config.ts', content: OXFMT_CONFIG });
-  if (features.ci) plan.push({ path: '.github/workflows/ci.yml', content: ciWorkflow(answers.packageManager, features) });
-  if (features.docker) {
-    const { dockerfile, ignore } = dockerFiles(answers.packageManager);
-    plan.push({ path: 'Dockerfile', content: dockerfile }, { path: '.dockerignore', content: ignore });
-  }
-  if (features.license) plan.push({ path: 'LICENSE', content: licenseFile(author) });
-  if (features.env && !custom) addSource(plan, path.join(commonDir, '_env'), '.env');
-
-  // A tiny adapter keeps the sources free of package-manager specific flags.
-  plan.push({ path: 'src/env.ts', content: features.env ? "import 'dotenv/config';\n" : 'export {};\n' });
-
-  const pkg = JSON.parse(fs.readFileSync(path.join(templateDir, 'package.json'), 'utf-8')) as Record<string, unknown>;
-  pkg.name = packageName;
-  pkg.private = true;
-  pkg.engines = { node: '>=22.18.0' };
-  pkg.scripts = {
-    dev: 'tsx watch src/index.ts',
-    start: 'node dist/index.js',
-    build: 'tsc',
-    'type-check': 'tsc --noEmit',
-    clean: 'rm -rf dist',
-    ...(features.lint ? { lint: 'oxlint src', 'lint:fix': 'oxlint src --fix' } : {}),
-    ...(features.format ? { format: 'oxfmt --write .', 'format:check': 'oxfmt --check .' } : {}),
+  return {
+    dev: isLibrary ? 'tsdown --watch' : 'tsx watch src/index.ts',
+    build: isLibrary ? 'tsdown' : 'tsc -p tsconfig.build.json',
+    ...(isLibrary ? {} : { start: 'node --enable-source-maps dist/index.js' }),
+    check: run(checks),
+    'type-check': 'tsc',
+    ...(features.test ? { test: 'vitest run', 'test:watch': 'vitest' } : {}),
+    ...(features.lint ? { lint: 'oxlint', 'lint:fix': 'oxlint --fix' } : {}),
+    ...(features.format ? { format: 'oxfmt', 'format:check': 'oxfmt --check' } : {}),
+    ...(isLibrary ? { 'check:package': 'publint --strict', prepublishOnly: run(['check', 'build', 'check:package']) } : {}),
   };
+}
 
-  const dependencyTemplate = isTemplate(template) ? template : 'basic';
-  const { dependencies, devDependencies } = getDependencies(dependencyTemplate, features);
-  const templateDependencies = (pkg.dependencies ?? {}) as Record<string, string>;
-  const templateDevDependencies = (pkg.devDependencies ?? {}) as Record<string, string>;
-  const allDependencies = { ...templateDependencies, ...dependencies };
-  const allDevDependencies = { ...templateDevDependencies, ...devDependencies };
-  if (Object.keys(allDependencies).length > 0) pkg.dependencies = ordered(allDependencies);
-  if (Object.keys(allDevDependencies).length > 0) pkg.devDependencies = ordered(allDevDependencies);
+function createManifest(answers: Answers, templateDir: string, manager: Manager): Record<string, unknown> {
+  const { packageName, template, features } = answers;
+  const builtIn = isTemplate(template) ? template : undefined;
+  const isLibrary = builtIn !== undefined && TEMPLATE_KINDS[builtIn] === 'library';
 
-  const manifest = ordered(pkg, [
+  let source: Record<string, unknown>;
+  try {
+    source = JSON.parse(fs.readFileSync(path.join(templateDir, 'package.json'), 'utf-8')) as Record<string, unknown>;
+  } catch (error) {
+    throw new Error(`The package.json of the template is not valid: ${(error as Error).message}`, { cause: error });
+  }
+  const { dependencies, devDependencies } = getDependencies(builtIn ?? 'basic', features);
+  // Vitest needs it, and Yarn is the only one that does not install it
+  if (features.test && manager.name === 'yarn') devDependencies.vite = VITE_VERSION;
+  // What a custom template has comes first, because its author chose it
+  const own = (key: string): Record<string, string> => (source[key] ?? {}) as Record<string, string>;
+  const allDependencies = { ...dependencies, ...own('dependencies') };
+  const allDevDependencies = Object.fromEntries(
+    Object.entries({ ...devDependencies, ...own('devDependencies') }).filter(([name]) => !(name in allDependencies)),
+  );
+
+  const { private: _private, name: _name, dependencies: _dependencies, devDependencies: _devDependencies, ...rest } = source;
+  const manifest: Record<string, unknown> = {
+    type: 'module',
+    ...rest,
+    name: packageName,
+    version: source.version ?? '0.1.0',
+    ...(isLibrary ? {} : { private: true }),
+    ...(isLibrary && features.license ? { license: 'MIT', author: answers.author } : {}),
+    scripts: { ...getScripts(answers, isLibrary), ...own('scripts') },
+    engines: source.engines ?? { node: `>=${MIN_NODE_VERSION}` },
+  };
+  if (Object.keys(allDependencies).length > 0) manifest.dependencies = ordered(allDependencies);
+  if (Object.keys(allDevDependencies).length > 0) manifest.devDependencies = ordered(allDevDependencies);
+  // Corepack and the CI use the same version. npm comes with Node.js
+  if (manager.name !== 'npm' && manager.version) manifest.packageManager ??= `${manager.name}@${manager.version}`;
+
+  return ordered(manifest, [
     'name',
     'version',
     'private',
     'description',
+    'license',
+    'author',
+    'files',
     'type',
-    'main',
+    'sideEffects',
+    'types',
+    'exports',
     'scripts',
     'dependencies',
     'devDependencies',
     'engines',
+    'packageManager',
   ]);
-  plan.push({ path: 'package.json', content: `${JSON.stringify(manifest, null, 2)}\n` });
+}
 
-  const templateReadme = path.join(templateDir, 'README.md');
-  if (fs.existsSync(templateReadme)) addSource(plan, templateReadme, 'README.md');
+/** Computes every file that would be written, without touching the filesystem. */
+export function createPlan(answers: Answers): FilePlan[] {
+  const { template, features, packageManager } = answers;
+  const { dir: templateDir, custom } = resolveTemplate(template);
+  const commonDir = path.join(templatesDirectory(), 'common');
+  const kind = isTemplate(template) ? TEMPLATE_KINDS[template] : 'server';
+  const isLibrary = kind === 'library';
+  const manager: Manager = { name: packageManager, version: answers.packageManagerVersion };
 
-  return plan;
+  // The files of the template replace the ones with the same path
+  const plan = new Map<string, FilePlan>();
+  const add = (file: FilePlan): void => {
+    if (!plan.has(file.path)) plan.set(file.path, file);
+  };
+
+  for (const file of listFiles(templateDir)) {
+    if (file.path === 'package.json' || (!custom && file.path === 'README.md')) continue;
+    if (!custom && !features.test && file.path.startsWith('test/')) continue;
+    add({ ...file, path: RENAMED_FILES[file.path] ?? file.path });
+  }
+
+  const common = (name: string, target = RENAMED_FILES[name] ?? name): void => add({ path: target, source: path.join(commonDir, name) });
+  common('_gitignore');
+  common('tsconfig.json');
+  if (!isLibrary) common('tsconfig.build.json');
+
+  const index = plan.get('src/index.ts');
+  if (index?.source && !isLibrary) {
+    const content = fs.readFileSync(index.source, 'utf-8');
+    const usesEnv = /^import '\.\/env\.[jt]s';$/m.test(content);
+    if (usesEnv && features.env) common('env.ts', 'src/env.ts');
+    if (usesEnv && !features.env && !custom) {
+      plan.set(index.path, { path: index.path, content: content.replace(/^import '\.\/env\.ts';\r?\n\r?\n?/m, '') });
+    }
+    if (features.env && (usesEnv || !custom)) {
+      common('_env');
+      common('_env', '.env');
+    }
+  }
+
+  if (features.lint) add({ path: 'oxlint.config.ts', content: OXLINT_CONFIG });
+  if (features.format) add({ path: 'oxfmt.config.ts', content: OXFMT_CONFIG });
+  if (features.ci) add({ path: '.github/workflows/ci.yml', content: ciWorkflow(manager, features, isLibrary) });
+  if (features.docker) {
+    add({ path: 'Dockerfile', content: dockerfile(manager, kind === 'server') });
+    add({ path: '.dockerignore', content: DOCKERIGNORE });
+  }
+  if (features.license) add({ path: 'LICENSE', content: licenseFile(answers.author) });
+  if (packageManager === 'pnpm') add({ path: 'pnpm-workspace.yaml', content: PNPM_WORKSPACE });
+  if (isModernYarn(manager)) add({ path: '.yarnrc.yml', content: YARN_CONFIG });
+
+  const manifest = createManifest(answers, templateDir, manager);
+  add({ path: 'package.json', content: `${JSON.stringify(manifest, null, 2)}\n` });
+  if (!custom) {
+    const introduction = fs.readFileSync(path.join(templateDir, 'README.md'), 'utf-8');
+    const scripts = manifest.scripts as Record<string, string>;
+    add({ path: 'README.md', content: readme(answers.packageName, introduction, packageManager, scripts, isLibrary) });
+  }
+
+  return [...plan.values()].toSorted((left, right) => (left.path < right.path ? -1 : 1));
 }
 
 export function scaffold(answers: Answers, plan: FilePlan[] = createPlan(answers)): FilePlan[] {
+  // Everything is read before anything is deleted
+  const files = plan.map((file) => ({ path: file.path, content: file.source ? fs.readFileSync(file.source) : (file.content ?? '') }));
+
   if (answers.overwrite) emptyDir(answers.root);
   fs.mkdirSync(answers.root, { recursive: true });
-
-  for (const file of plan) {
-    const destination = path.join(answers.root, file.path);
-    if (file.source) copy(file.source, destination);
-    else writeFile(destination, file.content ?? '');
-  }
-
+  for (const file of files) writeFile(path.join(answers.root, file.path), file.content);
   return plan;
 }

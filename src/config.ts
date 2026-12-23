@@ -1,12 +1,24 @@
-import type { Template } from './validations';
+import type { Template } from './validations.ts';
 
 export const TEMPLATE_DESCRIPTIONS: Record<Template, string> = {
-  basic: 'Minimal TypeScript entry point for CLIs, scripts and utilities',
-  express: 'Express 5 REST API with CORS, Helmet, Morgan and example routes',
-  fastify: 'Fastify REST API with OpenAPI docs and example routes',
+  basic: 'Minimal project for scripts, tools and utilities',
+  express: 'REST API with Express 5, Zod, CORS, Helmet and Morgan',
+  fastify: 'REST API with Fastify 5 and its interactive documentation',
+  hono: 'REST API with Hono and Zod, ready for other runtimes',
+  library: 'npm package with tsdown, types and publint',
+};
+
+/** What a template is: a server listens on a port, and a library goes to npm. */
+export const TEMPLATE_KINDS: Record<Template, 'script' | 'server' | 'library'> = {
+  basic: 'script',
+  express: 'server',
+  fastify: 'server',
+  hono: 'server',
+  library: 'library',
 };
 
 export interface FeatureOptions {
+  test: boolean;
   lint: boolean;
   format: boolean;
   git: boolean;
@@ -24,47 +36,64 @@ export interface DependencySet {
 }
 
 const CORE_DEV_DEPENDENCIES: Record<string, string> = {
-  typescript: '^5.9.3',
-  tsx: '^4.23.15',
   '@types/node': '^22.20.7',
+  typescript: '^7.1.2',
 };
 
-const TEMPLATE_DEPENDENCIES: Record<Template, DependencySet> = {
-  basic: { dependencies: {}, devDependencies: {} },
+export const VITE_VERSION = '^8.4.5';
+
+interface TemplateDependencies extends DependencySet {
+  testDependencies?: Record<string, string>;
+}
+
+const TEMPLATE_DEPENDENCIES: Record<Template, TemplateDependencies> = {
+  basic: { dependencies: {}, devDependencies: { tsx: '^4.23.16' } },
   express: {
     dependencies: {
       cors: '^2.8.6',
       express: '^5.3.0',
-      helmet: '^8.3.0',
+      helmet: '^9.0.0',
       morgan: '^1.12.1',
+      zod: '^4.6.7',
     },
     devDependencies: {
       '@types/cors': '^2.8.19',
       '@types/express': '^5.0.6',
       '@types/morgan': '^1.9.10',
+      tsx: '^4.23.16',
     },
+    testDependencies: { '@types/supertest': '^7.2.1', supertest: '^7.3.2' },
   },
   fastify: {
     dependencies: {
       '@fastify/cors': '^11.4.3',
-      '@fastify/helmet': '^13.2.0',
-      '@fastify/swagger': '^9.9.5',
+      '@fastify/helmet': '^13.2.1',
+      '@fastify/swagger': '^9.10.0',
       '@fastify/swagger-ui': '^6.1.5',
-      fastify: '^5.12.8',
+      fastify: '^5.12.10',
     },
-    devDependencies: {},
+    devDependencies: { tsx: '^4.23.16' },
   },
+  hono: {
+    dependencies: {
+      '@hono/node-server': '^2.1.13',
+      '@hono/zod-validator': '^0.9.2',
+      hono: '^5.0.5',
+      zod: '^4.6.7',
+    },
+    devDependencies: { tsx: '^4.23.16' },
+  },
+  library: { dependencies: {}, devDependencies: { publint: '^0.3.25', tsdown: '^0.23.11' } },
 };
 
 /** Builds the exact dependency manifest written to the generated package.json. */
 export function getDependencies(template: Template, features: FeatureOptions): DependencySet {
   const base = TEMPLATE_DEPENDENCIES[template];
-  const dependencies = { ...base.dependencies };
   const devDependencies = { ...CORE_DEV_DEPENDENCIES, ...base.devDependencies };
 
-  if (features.lint) devDependencies.oxlint = '^1.95.0';
-  if (features.format) devDependencies.oxfmt = '^0.80.0';
-  if (features.env) dependencies.dotenv = '^18.0.10';
+  if (features.lint) devDependencies.oxlint = '^1.99.0';
+  if (features.format) devDependencies.oxfmt = '^0.84.0';
+  if (features.test) Object.assign(devDependencies, { vitest: '^5.1.2' }, base.testDependencies);
 
-  return { dependencies, devDependencies };
+  return { dependencies: { ...base.dependencies }, devDependencies };
 }

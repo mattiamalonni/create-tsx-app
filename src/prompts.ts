@@ -1,20 +1,24 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import * as prompts from '@clack/prompts';
 
-import type { ParsedCli } from './cli';
-import type { FeatureOptions } from './config';
-import type { UserConfig } from './user-config';
+import type { ParsedCli } from './cli.ts';
+import { TEMPLATE_DESCRIPTIONS, TEMPLATE_KINDS, type FeatureOptions } from './config.ts';
+import type { UserConfig } from './user-config.ts';
 import {
+  detectPackageManager,
   formatTargetDir,
+  getVersion,
   isDirEmpty,
-  isGitInstalled,
-  isPackageManagerInstalled,
+  isInside,
   PACKAGE_MANAGERS,
+  run,
   toValidPackageName,
   type PackageManager,
-} from './utils';
-import { isValidPackageName, VALID_TEMPLATES } from './validations';
+} from './utils.ts';
+import { isTemplate, isValidPackageName, VALID_TEMPLATES } from './validations.ts';
 
 export interface Answers {
   targetDir: string;
@@ -24,136 +28,179 @@ export interface Answers {
   overwrite: boolean;
   features: FeatureOptions;
   packageManager: PackageManager;
+  packageManagerVersion?: string | undefined;
   author: string;
 }
 
 const DEFAULT_TARGET_DIR = 'tsx-app';
 
-function cancel(): never {
-  prompts.cancel('Operation cancelled.');
+/** An error of the user, which needs only a message. */
+export class UsageError extends Error {}
+
+function cancel(message = 'Operation cancelled.'): never {
+  prompts.cancel(message);
   process.exit(0);
 }
 
-function fail(message: string): never {
-  prompts.log.error(message);
-  process.exit(1);
+async function ask<T>(answer: Promise<T>): Promise<Exclude<T, symbol>> {
+  const value = await answer;
+  if (prompts.isCancel(value)) cancel();
+  return value as Exclude<T, symbol>;
 }
 
-function assertPackageManager(value: string | undefined): PackageManager | undefined {
-  if (value === undefined) return undefined;
-  if (!PACKAGE_MANAGERS.includes(value as PackageManager)) {
-    fail(`Invalid package manager "${value}". Available: ${PACKAGE_MANAGERS.join(', ')}.`);
+/** Refuses to empty a directory that holds more than an old version of the project. */
+function assertCanOverwrite(root: string, template: string): void {
+  const cwd = process.cwd();
+  if (isInside(cwd, root) && !isInside(root, cwd))
+    throw new UsageError(`Refusing to remove the files of "${root}", which contains the current directory.`);
+  if (isInside(os.homedir(), root)) throw new UsageError(`Refusing to remove the files of "${root}", which contains your home directory.`);
+  if (!isTemplate(template) && isInside(path.resolve(template), root)) {
+    throw new UsageError(`Refusing to remove the files of "${root}", which contains the template "${template}".`);
   }
-  if (!isPackageManagerInstalled(value)) fail(`Package manager "${value}" is not installed.`);
-  return value as PackageManager;
 }
 
-export async function collectAnswers(cli: ParsedCli, detectedPackageManager: PackageManager, config: UserConfig = {}): Promise<Answers> {
+export async function collectAnswers(cli: ParsedCli, config: UserConfig = {}): Promise<Answers> {
   const { args, options } = cli;
-  const interactive = Boolean(options.interactive) && !options.yes;
-  const canPrompt = Boolean(process.stdin.isTTY) && !options.yes;
-
+  const canPrompt = Boolean(process.stdin.isTTY && process.stdout.isTTY) && !options.yes;
   if (options.interactive && !canPrompt) {
-    prompts.log.warn('Interactive mode requires a TTY. Falling back to non-interactive defaults.');
+    prompts.log.warn(`Using the defaults, because ${options.yes ? '--yes turns the questions off' : 'only a terminal can show the questions'}.`);
   }
+  // Without a directory, the user probably does not know the options
+  const interactive = canPrompt && (options.interactive ?? args[0] === undefined);
 
-  let targetDir = args[0] ? formatTargetDir(args[0]) : '';
+  let targetDir = formatTargetDir(args[0] ?? '');
   if (!targetDir && canPrompt) {
-    const answer = await prompts.text({ message: 'Project directory:', defaultValue: DEFAULT_TARGET_DIR, placeholder: DEFAULT_TARGET_DIR });
-    if (prompts.isCancel(answer)) cancel();
-    targetDir = formatTargetDir(answer);
+    targetDir = formatTargetDir(
+      await ask(prompts.text({ message: 'Project directory:', defaultValue: DEFAULT_TARGET_DIR, placeholder: DEFAULT_TARGET_DIR })),
+    );
   }
-  if (!targetDir) fail('Missing project directory. Usage: create-tsx-app <project-directory>');
+  if (!targetDir) throw new UsageError('Missing project directory. Usage: create-tsx-app <directory>');
 
-  const root = path.isAbsolute(targetDir) ? path.resolve(targetDir) : path.resolve(process.cwd(), targetDir);
-  if (root === path.parse(root).root) fail('Refusing to scaffold in the filesystem root.');
+  const root = path.resolve(targetDir);
+  if (root === path.parse(root).root) throw new UsageError('Refusing to create a project in the root of the disk.');
+  if (fs.existsSync(root) && !fs.statSync(root).isDirectory()) throw new UsageError(`"${targetDir}" is a file. Choose another directory.`);
 
-  let overwrite = Boolean(options.overwrite ?? config.overwrite);
-  if (!isDirEmpty(root) && !overwrite) {
-    if (!canPrompt) fail(`Target directory "${targetDir}" is not empty. Remove it or pass --overwrite.`);
+  let overwrite = false;
+  if (!isDirEmpty(root)) {
+    overwrite = options.overwrite ?? config.overwrite ?? false;
+    if (!overwrite) {
+      if (!canPrompt) throw new UsageError(`"${targetDir}" is not empty. Choose another directory, or add --overwrite to remove its files.`);
 
-    const answer = await prompts.select({
-      message: `Target "${targetDir}" is not empty. What should we do?`,
-      options: [
-        { value: 'no', label: 'Cancel', hint: 'Leave the directory untouched' },
-        { value: 'yes', label: 'Overwrite', hint: 'Remove existing files (except .git) and continue' },
-        { value: 'ignore', label: 'Keep files', hint: 'Scaffold alongside existing files' },
-      ],
-      initialValue: 'no',
-    });
-    if (prompts.isCancel(answer)) cancel();
-    if (answer === 'no') {
-      prompts.outro('Nothing changed.');
-      process.exit(0);
+      const answer = await ask(
+        prompts.select({
+          message: `"${targetDir}" is not empty. What do you want to do?`,
+          options: [
+            { value: 'cancel', label: 'Cancel' },
+            { value: 'keep', label: 'Keep the files', hint: 'and replace the ones with the same name' },
+            { value: 'overwrite', label: 'Remove the files', hint: 'except .git' },
+          ],
+          initialValue: 'cancel',
+        }),
+      );
+      if (answer === 'cancel') cancel('Nothing changed.');
+      overwrite = answer === 'overwrite';
     }
-    overwrite = answer === 'yes';
   }
 
   const requestedScope = options.scope ?? config.scope;
-  const scopePattern = /^@?[a-z\d][a-z\d\-._~]*$/;
-  if (requestedScope !== undefined && !scopePattern.test(requestedScope)) {
-    fail(`Invalid scope "${requestedScope}". Use lowercase letters, digits, dashes, dots or underscores.`);
+  if (requestedScope !== undefined && !/^@?[a-z\d][a-z\d\-._~]*$/.test(requestedScope)) {
+    throw new UsageError(`Invalid scope "${requestedScope}". Use lowercase letters, digits, dashes, dots or underscores.`);
   }
-  const scope = requestedScope ? `@${requestedScope.replace(/^@/, '')}` : '';
-  let packageName = `${scope}/${toValidPackageName(path.basename(root))}`.replace(/^\//, '');
-  if (!isValidPackageName(packageName) && canPrompt) {
-    const answer = await prompts.text({
-      message: 'Package name:',
-      defaultValue: packageName,
-      validate: (value) => (value && isValidPackageName(value) ? undefined : 'Invalid npm package name.'),
-    });
-    if (prompts.isCancel(answer)) cancel();
-    packageName = answer;
+  const scope = requestedScope ? `@${requestedScope.replace(/^@/, '')}/` : '';
+  const packageName = `${scope}${toValidPackageName(path.basename(root))}`;
+  if (!isValidPackageName(packageName)) throw new UsageError(`"${packageName}" is too long for the name of a package.`);
+
+  let template = options.template ?? config.template ?? 'basic';
+  if (interactive && !options.template) {
+    template = await ask(
+      prompts.select({
+        message: 'Template:',
+        options: [
+          ...(isTemplate(template) ? [] : [{ value: template, label: template }]),
+          ...VALID_TEMPLATES.map((value) => ({ value: value as string, label: value as string, hint: TEMPLATE_DESCRIPTIONS[value] })),
+        ],
+        initialValue: template,
+      }),
+    );
   }
+  if (overwrite) assertCanOverwrite(root, template);
 
-  const requestedTemplate = options.template ?? config.template;
-  let template: string;
-  if (interactive) {
-    const answer = await prompts.select({
-      message: 'Choose a template:',
-      options: VALID_TEMPLATES.map((value) => ({ value, label: value })),
-      initialValue: requestedTemplate ?? 'basic',
-    });
-    if (prompts.isCancel(answer)) cancel();
-    template = answer;
-  } else {
-    template = requestedTemplate ?? 'basic';
+  const requestedManager = options.packageManager ?? config.packageManager;
+  if (requestedManager !== undefined && !(PACKAGE_MANAGERS as readonly string[]).includes(requestedManager)) {
+    throw new UsageError(`Invalid package manager "${requestedManager}". Available: ${PACKAGE_MANAGERS.join(', ')}.`);
   }
+  let packageManager = (requestedManager as PackageManager | undefined) ?? detectPackageManager();
+  if (interactive && !options.packageManager) {
+    const installed = PACKAGE_MANAGERS.filter((manager) => getVersion(manager) !== undefined);
+    if (installed.length > 1) {
+      packageManager = await ask(
+        prompts.select({
+          message: 'Package manager:',
+          options: installed.map((value) => ({ value, label: value })),
+          initialValue: packageManager,
+        }),
+      );
+    }
+  }
+  const packageManagerVersion = getVersion(packageManager);
+  if (packageManagerVersion === undefined) throw new UsageError(`${packageManager} is not installed. Install it, or choose another package manager.`);
 
-  const gitAvailable = isGitInstalled();
-  if (!gitAvailable && options.git !== false) prompts.log.warn('Git is not installed; repository initialization will be skipped.');
+  const kind = isTemplate(template) ? TEMPLATE_KINDS[template] : 'server';
+  if (kind === 'library' && (options.docker || options.env)) {
+    prompts.log.warn('The template "library" has no .env file and no Dockerfile, because nothing runs it.');
+  }
+  const hasGit = getVersion('git') !== undefined;
+  if (!hasGit && (options.git ?? config.git ?? true)) prompts.log.warn('Git is not installed, so the project will not have a repository.');
 
-  const confirm = async (message: string, initialValue: boolean): Promise<boolean> => {
-    if (!interactive) return initialValue;
-    const answer = await prompts.confirm({ message, initialValue });
-    if (prompts.isCancel(answer)) cancel();
-    return answer;
+  const defaults: FeatureOptions = {
+    test: true,
+    lint: true,
+    format: true,
+    env: kind !== 'library',
+    git: true,
+    gitCommit: true,
+    ci: false,
+    docker: false,
+    license: false,
+    install: true,
+  };
+  const available: Partial<FeatureOptions> = { git: hasGit, env: kind !== 'library', docker: kind !== 'library' };
+  const messages: Partial<Record<keyof FeatureOptions, string>> = {
+    test: 'Vitest, to test the project',
+    lint: 'Oxlint, to find errors',
+    format: 'Oxfmt, to format the files',
+    env: 'A .env file',
+    git: 'A Git repository',
+    ci: 'A GitHub Actions workflow',
+    docker: 'A Dockerfile',
+    license: 'An MIT license',
+    install: 'Install the dependencies',
   };
 
-  const features: FeatureOptions = {
-    lint: await confirm('Add Oxlint?', options.lint ?? config.lint ?? true),
-    format: await confirm('Add Oxfmt?', options.format ?? config.format ?? true),
-    git: gitAvailable && (await confirm('Initialize a Git repository?', options.git ?? config.git ?? true)),
-    gitCommit: options.gitCommit ?? config.gitCommit ?? true,
-    ci: await confirm('Add GitHub Actions CI?', options.ci ?? config.ci ?? false),
-    docker: await confirm('Add a Dockerfile?', options.docker ?? config.docker ?? false),
-    env: await confirm('Create a .env file?', options.env ?? config.env ?? true),
-    install: await confirm('Install dependencies?', options.install ?? config.install ?? true),
-    license: await confirm('Add an MIT LICENSE?', options.license ?? config.license ?? false),
-  };
-
-  let packageManager = assertPackageManager(options.packageManager ?? config.packageManager) ?? detectedPackageManager;
+  const names = Object.keys(defaults) as (keyof FeatureOptions)[];
+  const features = { ...defaults };
+  for (const name of names) features[name] = (available[name] ?? true) && (options[name] ?? config[name] ?? defaults[name]);
   if (interactive) {
-    const installed = PACKAGE_MANAGERS.filter(isPackageManagerInstalled);
-    const answer = await prompts.select({
-      message: 'Package manager:',
-      options: installed.map((value) => ({ value, label: value })),
-      initialValue: installed.includes(packageManager) ? packageManager : (installed[0] ?? packageManager),
-    });
-    if (prompts.isCancel(answer)) cancel();
-    packageManager = answer as PackageManager;
+    const choices = names.filter((name) => messages[name] && (available[name] ?? true));
+    const chosen = await ask(
+      prompts.multiselect({
+        message: 'What do you want to include? (space to choose, enter to confirm)',
+        options: choices.map((value) => ({ value, label: messages[value] ?? value })),
+        initialValues: choices.filter((name) => features[name]),
+        required: false,
+      }),
+    );
+    for (const name of choices) features[name] = chosen.includes(name);
   }
 
-  const author = options.author ?? config.author ?? 'Your Name';
-  return { targetDir, root, packageName, template, overwrite, features, packageManager, author };
+  const author = options.author ?? config.author ?? ((features.license && hasGit && getGitName()) || 'Your Name');
+  return { targetDir, root, packageName, template, overwrite, features, packageManager, packageManagerVersion, author };
+}
+
+function getGitName(): string | undefined {
+  try {
+    return run('git', ['config', 'user.name']);
+  } catch {
+    return undefined;
+  }
 }

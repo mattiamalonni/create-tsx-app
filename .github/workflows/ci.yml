@@ -8,15 +8,26 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  checks:
-    name: Lint, format, types, tests (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+  check:
+    name: Check (${{ matrix.os }}, Node.js ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         node: ['22.18.0', '24']
+        include:
+          - { os: windows-latest, node: '24' }
+          - { os: macos-latest, node: '24' }
     steps:
+      # On Windows, Git would change the ends of the lines, and Oxfmt would not accept them
+      - run: git config --global core.autocrlf input
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
@@ -26,38 +37,28 @@ jobs:
       - run: npm run check
 
   templates:
-    name: Generated template (${{ matrix.template }})
-    runs-on: ubuntu-latest
+    name: Templates (${{ matrix.manager }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        template: [basic, express, fastify]
+        os: [ubuntu-latest]
+        manager: [npm, pnpm, yarn, bun]
+        include:
+          - { os: windows-latest, manager: npm }
     steps:
+      - run: git config --global core.autocrlf input
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.18.0'
+          node-version: '24'
           cache: npm
+      - if: matrix.manager == 'pnpm' || matrix.manager == 'bun'
+        run: npm install --global ${{ matrix.manager }}@latest
       - run: npm ci
       - run: npm run build
-      - name: Scaffold and verify ${{ matrix.template }}
-        run: |
-          target="$(mktemp -d)/app"
-          node index.js "$target" --template "${{ matrix.template }}" --package-manager npm --yes --no-git
-          cd "$target"
-          npm run type-check
-          npm run lint
-          npm run format:check
-          npm run build
-          if [ "${{ matrix.template }}" = "basic" ]; then
-            npm start
-          else
-            npm start &
-            server_pid=$!
-            for i in $(seq 1 15); do
-              curl --silent --fail http://localhost:3000/health >/dev/null && break
-              sleep 1
-            done
-            curl --silent --fail http://localhost:3000/health
-            kill "$server_pid" || true
-          fi
+      - run: npm run test:templates
+        env:
+          PM: ${{ matrix.manager }}
+          DOCKER: ${{ matrix.os == 'ubuntu-latest' && 'docker' || '' }}

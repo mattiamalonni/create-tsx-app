@@ -1,15 +1,23 @@
 {
   "name": "create-tsx-app",
-  "version": "5.2.0",
-  "description": "Scaffold a production-ready TypeScript project with tsx, in seconds.",
+  "version": "6.0.0",
+  "description": "Create a TypeScript project in seconds: an API with Express, Fastify or Hono, an npm library, or a simple script",
   "keywords": [
     "boilerplate",
     "cli",
+    "create",
+    "docker",
     "express",
     "fastify",
+    "hono",
+    "library",
     "scaffold",
+    "starter",
+    "template",
+    "tsdown",
     "tsx",
-    "typescript"
+    "typescript",
+    "vitest"
   ],
   "homepage": "https://github.com/mattiamalonni/create-tsx-app#readme",
   "bugs": {
@@ -22,13 +30,11 @@
     "url": "git+https://github.com/mattiamalonni/create-tsx-app.git"
   },
   "bin": {
-    "create-tsx-app": "index.js"
+    "create-tsx-app": "dist/index.js"
   },
   "files": [
     "dist",
     "templates",
-    "index.js",
-    "LICENSE",
     "CHANGELOG.md"
   ],
   "type": "module",
@@ -36,26 +42,25 @@
     "access": "public"
   },
   "scripts": {
-    "dev": "unbuild --stub && node dist/index.mjs",
-    "build": "unbuild",
-    "lint": "oxlint .",
-    "lint:fix": "oxlint . --fix",
-    "format": "oxfmt --write .",
-    "format:check": "oxfmt --check .",
-    "type-check": "tsc --noEmit",
-    "test": "npm run build && node --import tsx --test test/*.test.ts",
-    "check": "npm run type-check && npm run lint && npm run format:check && npm run test",
+    "dev": "node src/index.ts",
+    "build": "tsdown",
+    "check": "npm run format:check && npm run lint && npm run type-check && npm test",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "test": "npm run build && node --test \"test/*.test.ts\"",
+    "test:templates": "node test/templates.ts",
+    "type-check": "tsc",
     "prepublishOnly": "npm run check"
   },
   "devDependencies": {
     "@clack/prompts": "^1.9.0",
     "@types/node": "^22.20.7",
-    "cac": "^7.1.1",
-    "oxfmt": "^0.80.0",
-    "oxlint": "^1.95.0",
-    "tsx": "^4.23.15",
-    "typescript": "^5.9.3",
-    "unbuild": "^3.6.1"
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
+    "tsdown": "^0.23.11",
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=22.18.0"

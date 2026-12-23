@@ -1,12 +1,17 @@
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 
 export const PACKAGE_MANAGERS = ['npm', 'pnpm', 'yarn', 'bun'] as const;
 export type PackageManager = (typeof PACKAGE_MANAGERS)[number];
 
+/** On Windows, package managers are scripts that only a shell can run. Their arguments are always ours. */
+const needsShell = (command: string): boolean => process.platform === 'win32' && (PACKAGE_MANAGERS as readonly string[]).includes(command);
+
 export function formatTargetDir(targetDir: string): string {
-  return targetDir.trim().replace(/\/+$/g, '');
+  const trimmed = targetDir.trim();
+  return trimmed.replace(/[/\\]+$/, '') || trimmed;
 }
 
 export function toValidPackageName(projectName?: string, projectDir?: string): string {
@@ -14,39 +19,19 @@ export function toValidPackageName(projectName?: string, projectDir?: string): s
 
   return (
     name
+      .normalize('NFKD')
+      .replace(/\p{Diacritic}/gu, '')
       .trim()
       .toLowerCase()
-      .replace(/\s+/g, '-')
-      .replace(/^[._-]+/, '')
-      .replace(/[^a-z\d\-._~]+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/[._~]+/g, '-')
+      .replace(/[^a-z\d]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 214) || 'tsx-app'
   );
 }
 
-export function copy(src: string, dest: string): void {
-  const stat = fs.statSync(src);
-  if (stat.isDirectory()) {
-    copyDir(src, dest);
-  } else {
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(src, dest);
-  }
-}
-
-export function copyDir(srcDir: string, destDir: string): void {
-  fs.mkdirSync(destDir, { recursive: true });
-  for (const file of fs.readdirSync(srcDir)) {
-    copy(path.resolve(srcDir, file), path.resolve(destDir, file));
-  }
-}
-
 export function isDirEmpty(dir: string): boolean {
   if (!fs.existsSync(dir)) return true;
-  const files = fs.readdirSync(dir);
-  return files.length === 0 || (files.length === 1 && files[0] === '.git');
+  return fs.readdirSync(dir).every((file) => file === '.git');
 }
 
 export function emptyDir(dir: string): void {
@@ -58,44 +43,46 @@ export function emptyDir(dir: string): void {
   }
 }
 
-export function writeFile(file: string, content: string): void {
+/** Follows the symbolic links, also of a path whose last part does not exist yet. */
+function toRealPath(target: string): string {
+  if (fs.existsSync(target)) return fs.realpathSync.native(target);
+  const parent = path.dirname(target);
+  return parent === target ? target : path.join(toRealPath(parent), path.basename(target));
+}
+
+/** Whether a path is a directory, or something inside it. */
+export function isInside(target: string, dir: string): boolean {
+  const relative = path.relative(toRealPath(dir), toRealPath(target));
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+export function writeFile(file: string, content: string | Buffer): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content);
 }
 
-/** Returns the first available package manager hinted by the environment. */
-export function detectPackageManager(): PackageManager {
-  const hints = [
-    process.env.npm_execpath,
-    process.env.npm_config_user_agent,
-    process.env.BUN_INSTALL ? 'bun' : undefined,
-    process.env.PNPM_HOME ? 'pnpm' : undefined,
-    process.argv[0],
-    process.argv[1],
-  ]
-    .filter((value): value is string => Boolean(value))
-    .join(' ')
-    .toLowerCase();
-
-  const candidates: PackageManager[] = [...PACKAGE_MANAGERS.filter((manager) => hints.includes(manager)), ...PACKAGE_MANAGERS];
-
-  return candidates.find(isPackageManagerInstalled) ?? 'npm';
+/** Runs a program and returns what it prints. */
+export function run(command: string, args: readonly string[], cwd?: string): string {
+  return execFileSync(command, args, { cwd, shell: needsShell(command), stdio: 'pipe', encoding: 'utf-8' }).trim();
 }
 
-export function isPackageManagerInstalled(manager: string): boolean {
+/** The same without blocking, so the spinner can move. */
+export async function runAsync(command: string, args: readonly string[], cwd: string): Promise<void> {
+  await promisify(execFile)(command, args, { cwd, shell: needsShell(command), maxBuffer: 64 * 1024 * 1024 });
+}
+
+/** Returns the version of a program, or undefined if it is not installed. */
+export function getVersion(command: string): string | undefined {
   try {
-    execFileSync(manager, ['--version'], { stdio: 'ignore' });
-    return true;
+    return run(command, ['--version']);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-export function isGitInstalled(): boolean {
-  try {
-    execFileSync('git', ['--version'], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
+/** Returns the package manager that is running this command, such as pnpm for `pnpm create`. */
+export function detectPackageManager(userAgent = process.env.npm_config_user_agent): PackageManager {
+  // Such as "pnpm/10.1.0 npm/? node/v22.18.0 darwin arm64"
+  const name = userAgent?.split('/')[0];
+  return PACKAGE_MANAGERS.find((manager) => manager === name) ?? 'npm';
 }

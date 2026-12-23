@@ -3,25 +3,19 @@ node_modules/
 
 # Build output
 dist/
-
-# Logs
-logs/
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
+*.tgz
 
 # Environment (keep .env.example committed)
 .env
 .env.*
 !.env.example
 
-# Caches and reports
+# Logs, caches and reports
+*.log
 coverage/
 *.tsbuildinfo
 
 # Editors and OS
-.vscode/
 .idea/
 .DS_Store
 Thumbs.db

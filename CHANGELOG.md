@@ -1,5 +1,39 @@
 # Changelog
 
+## 6.0.0
+
+### Added
+
+- The `hono` and `library` templates.
+- `--test`, on by default: Vitest, with the tests of the example code.
+- `npm run check` in every project, which runs all the checks.
+- `npm create tsx-app` without a directory asks what to create.
+- The configuration can also be a `.js` or `.mjs` file.
+
+### Changed
+
+- **Breaking:** an unknown option stops the command. Before, `--tempalte express` created a `basic` project.
+- **Breaking:** a configuration with a mistake stops the command, instead of being ignored.
+- **Breaking:** the files, the scripts and the versions of a custom template are never replaced.
+- The versions of the dependencies are the latest that work with the template. Before, they were the latest of all, also when they were not compatible: a project for Node.js 22 had the types of Node.js 26.
+- The templates use TypeScript 7, Zod, imports that end with `.ts`, and Node.js instead of `dotenv` to read `.env`.
+- The first commit has your name, instead of `create-tsx-app`.
+- `.gitignore` is there also with `--no-git`.
+
+### Fixed
+
+- `--overwrite` deleted your template, if it was inside the directory to overwrite. It also refuses to delete a directory that contains the current one or your home.
+- `pnpm create` and `yarn create` used npm.
+- `--dry-run my-app` did not find the directory.
+- A project inside a Git repository, such as a monorepo, had its own repository. With `--overwrite`, its files were committed to the existing one.
+- A custom template copied `node_modules`, also to the first commit.
+- The Dockerfile did not work with pnpm, Yarn and Bun, and ignored the lockfile.
+- The workflow did not install pnpm and Bun.
+- The Express template answered 500 to a malformed JSON, instead of 400.
+- `--interactive` without a terminal asked questions that nobody could answer.
+- On Windows, the installation did not find the package manager.
+- The completion scripts did not have all the options.
+
 ## 5.2.0
 
 - **CLI**: resolves every generated dependency from the npm registry at scaffold time, so projects created months after a release use current versions.

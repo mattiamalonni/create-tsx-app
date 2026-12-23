@@ -1,147 +1,112 @@
 # create-tsx-app
 
-> Scaffold a production-ready TypeScript project with [tsx](https://tsx.is/) in seconds — zero configuration, strict defaults, and three opinionated templates.
+[![npm](https://img.shields.io/npm/v/create-tsx-app)](https://www.npmjs.com/package/create-tsx-app)
+[![CI](https://github.com/mattiamalonni/create-tsx-app/actions/workflows/ci.yml/badge.svg)](https://github.com/mattiamalonni/create-tsx-app/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/npm/l/create-tsx-app)](LICENSE)
 
-```bash
-npx create-tsx-app@latest my-app
+Creates a TypeScript project in seconds: an API, an npm library or a simple script, with tests, linter and formatter already working.
+
+```sh
+npm create tsx-app@latest
 ```
 
-## Why
+It asks for the directory, the template and what to include. With a directory it does not ask anything, and uses the defaults:
 
-- **Runs immediately** — `tsx watch` gives you instant TypeScript execution, no build step in development.
-- **Real production builds** — the generated `tsc` output is native ESM that Node runs with `node dist/index.js`.
-- **Strict by default** — strict TypeScript plus [Oxlint](https://oxc.rs/docs/guide/usage/linter.html) and [Oxfmt](https://oxc.rs/docs/guide/usage/formatter.html), configured with tiny `.config.ts` files.
-- **Never-stale dependencies** — with installation enabled, packages are resolved from the npm registry at scaffold time, so a command run months after publication still generates current versions (fallback: bundled ranges, or `--offline`).
-- **Your package manager** — auto-detected from the environment; npm is the default, and `--package-manager` can force another one.
-- **No lock-in** — everything generated is plain source and config you can edit freely.
+```sh
+npm create tsx-app@latest my-api -- --template hono --docker --ci
+pnpm create tsx-app my-api --template hono --docker --ci
+```
 
 ## Templates
 
-| Template  | Use case                    | Includes                                                  |
-| --------- | --------------------------- | --------------------------------------------------------- |
-| `basic`   | CLIs, scripts, utilities    | `src/index.ts`, strict tsconfig                           |
-| `express` | REST APIs with Express 5    | CORS, Helmet, Morgan, health check, `/api/users` example  |
-| `fastify` | Fast REST APIs with OpenAPI | CORS, Helmet, Swagger UI at `/docs`, `/api/users` example |
+| Template  | Use it for                                         | What it has                                                            |
+| --------- | -------------------------------------------------- | ---------------------------------------------------------------------- |
+| `basic`   | Scripts, tools and utilities. It is the default    | The minimum                                                            |
+| `express` | A REST API with [Express 5](https://expressjs.com) | Zod, CORS, Helmet and Morgan                                           |
+| `fastify` | A REST API with [Fastify 5](https://fastify.dev)   | Schemas, CORS, Helmet and interactive documentation at `/docs`         |
+| `hono`    | A REST API with [Hono](https://hono.dev)           | Zod, CORS and secure headers                                           |
+| `library` | A package for npm                                  | [tsdown](https://tsdown.dev), types and [publint](https://publint.dev) |
 
-```bash
-npx create-tsx-app@latest my-cli --template basic
-npx create-tsx-app@latest my-api --template express
-npx create-tsx-app@latest my-api --template fastify
-npx create-tsx-app@latest --list-templates
-```
+The APIs have an example route with validation, a health check, errors in JSON and a clean shutdown.
 
-A local directory containing `package.json` and `src/index.ts` can be used as a template: `--template ./my-template`. Its own dependencies are preserved.
+Every project has:
+
+- [tsx](https://tsx.is) to run TypeScript without a build, except in `library`, and `tsc` for the build
+- strict TypeScript 7, with ES modules and imports that end with `.ts`
+- [Vitest](https://vitest.dev), with the tests of the example code
+- [Oxlint](https://oxc.rs/docs/guide/usage/linter) and [Oxfmt](https://oxc.rs/docs/guide/usage/formatter)
+- `npm run check`, which runs every check
+- the latest versions of the dependencies that work with the template
 
 ## Options
 
-| Flag                       | Alias | Description                                           | Default       |
-| -------------------------- | ----- | ----------------------------------------------------- | ------------- |
-| `--template <name>`        | `-t`  | Built-in template or local template directory         | `basic`       |
-| `--package-manager <name>` | `-p`  | `npm`, `pnpm`, `yarn` or `bun`                        | auto-detected |
-| `--interactive`            | `-i`  | Prompt for template, features and package manager     | off           |
-| `--yes`                    | `-y`  | Accept defaults and never prompt                      | off           |
-| `--overwrite`              | `-o`  | Overwrite a non-empty target directory (keeps `.git`) | off           |
-| `--lint`                   | `-l`  | Add Oxlint                                            | on            |
-| `--format`                 | `-f`  | Add Oxfmt                                             | on            |
-| `--git`                    |       | Initialize a Git repository                           | on            |
-| `--git-commit`             |       | Create an initial commit                              | on            |
-| `--env`                    |       | Create `.env` and `.env.example`, load `dotenv`       | on            |
-| `--install`                |       | Run the package manager install                       | on            |
-| `--ci`                     |       | Generate a GitHub Actions workflow                    | off           |
-| `--docker`                 |       | Generate a multi-stage Dockerfile and `.dockerignore` | off           |
-| `--license`                |       | Generate an MIT LICENSE                               | off           |
-| `--author <name>`          |       | Author used in LICENSE                                | `Your Name`   |
-| `--scope <scope>`          | `-s`  | Publish as `@scope/name`                              | off           |
-| `--dry-run`                | `-n`  | List the files that would be created                  | off           |
-| `--offline`                |       | Use bundled versions, skip registry lookups           | off           |
-| `--completion <shell>`     |       | Print a `bash`, `zsh` or `fish` completion script     |               |
-| `--list-templates`         |       | List built-in templates                               |               |
-| `--version`                | `-v`  | Print the CLI version                                 |               |
-| `--help`                   | `-h`  | Print usage                                           |               |
+| Option                    | Default        | Description                                                         |
+| ------------------------- | -------------- | ------------------------------------------------------------------- |
+| `-t`, `--template`        | `basic`        | A template of the table above, or a [directory](#your-own-template) |
+| `-p`, `--package-manager` | The one in use | `npm`, `pnpm`, `yarn` or `bun`                                      |
+| `-i`, `--interactive`     |                | Asks about every option, also with a directory                      |
+| `-y`, `--yes`             |                | Never asks                                                          |
+| `-n`, `--dry-run`         |                | Shows the files without writing them                                |
+| `-o`, `--overwrite`       | off            | Removes the files of the directory, except `.git`                   |
+| `--test`                  | on             | Vitest                                                              |
+| `-l`, `--lint`            | on             | Oxlint                                                              |
+| `-f`, `--format`          | on             | Oxfmt                                                               |
+| `--env`                   | on             | A `.env` file, loaded at the start                                  |
+| `--git`                   | on             | A Git repository, unless the directory is already in one            |
+| `--git-commit`            | on             | The first commit                                                    |
+| `--install`               | on             | Installs the dependencies                                           |
+| `--ci`                    | off            | A GitHub Actions workflow                                           |
+| `--docker`                | off            | A `Dockerfile` with a small image that does not run as root         |
+| `--license`, `--author`   | off            | An MIT license, with your name                                      |
+| `-s`, `--scope`           |                | The scope of the package, such as `@acme`                           |
+| `--offline`               | off            | Does not look for the latest versions                               |
+| `--list-templates`        |                | Lists the templates                                                 |
+| `--completion`            |                | Prints the completion script for `bash`, `zsh` or `fish`            |
 
-Every boolean option supports its negated form, e.g. `--no-lint`, `--no-format`, `--no-git`, `--no-install`.
+Add `no-` to turn an option off, such as `--no-lint`.
 
-```bash
-# Minimal TypeScript-only project, no install
-npx create-tsx-app@latest my-util --no-lint --no-format --no-git --no-env --no-install
+## Defaults for a team
 
-# Guided setup, scoped package, CI and Docker
-npx create-tsx-app@latest my-api -i --scope acme --ci --docker
-
-# Preview without writing anything
-npx create-tsx-app@latest my-api --template express --dry-run
-
-# Shell completion
-source <(npx create-tsx-app@latest --completion bash)
-```
-
-## Team defaults
-
-Drop a `create-tsx-app.config.ts` (or `.config.mts`) in the directory where you run the CLI. CLI flags always win over config values:
+Put a `create-tsx-app.config.ts` in the directory where you run the command. The options of the command come first.
 
 ```ts
 export default {
-  template: 'express',
+  template: 'fastify',
+  packageManager: 'pnpm',
   scope: 'acme',
-  lint: true,
-  format: true,
-  git: true,
   ci: true,
+  docker: true,
 };
 ```
 
-## What you get
+## Your own template
 
-```
-my-app/
-├── src/
-│   ├── index.ts          # entry point
-│   └── env.ts            # loads dotenv, or a no-op when --no-env
-├── package.json          # scripts + version ranges, sorted for Oxfmt
-├── tsconfig.json         # strict, NodeNext, emits ESM to dist/
-├── oxlint.config.ts      # only with --lint
-├── oxfmt.config.ts       # only with --format
-├── .github/workflows/ci.yml  # only with --ci
-├── Dockerfile            # only with --docker
-├── LICENSE               # only with --license
-├── .env / .env.example   # only with --env
-└── .gitignore            # only with --git
+`--template` accepts a directory with at least a `package.json` and `src/index.ts`:
+
+```sh
+npm create tsx-app@latest my-app -- --template ./templates/service
 ```
 
-Generated scripts:
-
-| Script                    | Command                               | Purpose                     |
-| ------------------------- | ------------------------------------- | --------------------------- |
-| `dev`                     | `tsx watch src/index.ts`              | Development with hot reload |
-| `build`                   | `tsc`                                 | Emit `dist/`                |
-| `start`                   | `node dist/index.js`                  | Run the production build    |
-| `type-check`              | `tsc --noEmit`                        | Types only                  |
-| `lint` / `lint:fix`       | `oxlint src` / `oxlint src --fix`     | Lint (when enabled)         |
-| `format` / `format:check` | `oxfmt --write .` / `oxfmt --check .` | Format (when enabled)       |
+Its files, scripts and versions stay as they are, and the command adds only what is missing, such as `tsconfig.json`. `_gitignore` becomes `.gitignore`, and `_env` becomes `.env.example`.
 
 ## Requirements
 
-- Node.js **>= 22.18** (required to execute the `.config.ts` files; see `.node-version`)
-- npm — or another supported package manager if you opt into dependency installation
+Node.js 22.18 or later.
 
 ## Development
 
-```bash
-git clone https://github.com/mattiamalonni/create-tsx-app.git
-cd create-tsx-app
+```sh
 npm install
-npm run check          # type-check + lint + format + build + tests
-npm run dev -- /tmp/demo --template express --no-install
+npm run check                          # formatting, lint, types and tests
+npm run test:templates                 # creates every template and tries it
+npm run test:templates -- hono         # only one
+npm run dev -- /tmp/demo -t express    # runs the command from the sources
 ```
 
-Tests use Node's built-in test runner and exercise both helpers and the published CLI entry point. CI scaffolds every template, installs its dependencies, and verifies type-check, lint, formatting, build and startup.
+`PM=pnpm npm run test:templates` uses another package manager, and `DOCKER=docker` also tries the `Dockerfile`.
 
-## Contributing
-
-Issues and pull requests are welcome. For larger changes, open an issue first so the design can be discussed.
+Publishing a GitHub release whose tag is the version in `package.json`, such as `v6.0.0`, publishes the package to npm.
 
 ## License
 
-MIT © [Mattia Malonni](https://github.com/mattiamalonni)
-
-[GitHub](https://github.com/mattiamalonni/create-tsx-app) · [npm](https://www.npmjs.com/package/create-tsx-app) · [Issues](https://github.com/mattiamalonni/create-tsx-app/issues)
+[MIT](LICENSE)

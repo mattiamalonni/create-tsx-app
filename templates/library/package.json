@@ -1,0 +1,13 @@
+{
+  "version": "0.1.0",
+  "description": "A TypeScript library",
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./package.json": "./package.json"
+  }
+}

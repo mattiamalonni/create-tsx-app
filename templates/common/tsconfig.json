@@ -1,26 +1,17 @@
 {
   "compilerOptions": {
     /* Language and environment */
-    "target": "ES2022",
-    "lib": ["ES2022"],
+    "target": "ES2023",
+    "lib": ["ES2023"],
     "types": ["node"],
 
-    /* Modules: emit native ESM that Node can execute as-is */
+    /* Modules: Node.js runs both the sources and the build as they are */
     "module": "NodeNext",
-    "moduleResolution": "NodeNext",
     "moduleDetection": "force",
+    "rewriteRelativeImportExtensions": true,
     "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
     "resolveJsonModule": true,
-    "esModuleInterop": true,
-    "allowSyntheticDefaultImports": true,
-    "isolatedModules": true,
-    "forceConsistentCasingInFileNames": true,
-
-    /* Emit */
-    "rootDir": "src",
-    "outDir": "dist",
-    "sourceMap": true,
-    "declaration": false,
 
     /* Type checking */
     "strict": true,
@@ -30,9 +21,8 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
-    "useUnknownInCatchVariables": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "noEmit": true
   },
-  "include": ["src/**/*.ts"],
-  "exclude": ["node_modules", "dist"]
+  "include": ["src", "test"]
 }
