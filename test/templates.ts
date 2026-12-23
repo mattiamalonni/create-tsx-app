@@ -26,9 +26,14 @@ assert.ok(templates.length > 0 && templates.length === (names.length || VALID_TE
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'create-tsx-app-templates-'));
 
-async function run(command: string, args: string[], cwd: string): Promise<string> {
+async function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): Promise<string> {
   try {
-    const { stdout } = await promisify(execFile)(command, args, { cwd, shell: shell && command === manager, maxBuffer: 64 * 1024 * 1024 });
+    const { stdout } = await promisify(execFile)(command, args, {
+      cwd,
+      env: { ...process.env, ...env },
+      shell: shell && command === manager,
+      maxBuffer: 64 * 1024 * 1024,
+    });
     return stdout;
   } catch (error) {
     const { stdout, stderr } = error as { stdout?: string; stderr?: string };
@@ -79,8 +84,12 @@ async function tryDocker(project: string, template: Template, port: number): Pro
 async function tryTemplate(template: Template, port: number): Promise<void> {
   const kind = TEMPLATE_KINDS[template];
   const project = path.join(root, template);
-  const create = (name: string, ...args: string[]) =>
-    run(process.execPath, [cli, name, '--template', template, '--package-manager', manager, '--yes', ...args], root);
+  // Yarn 1 breaks its cache when more than one installation uses it
+  const env = manager === 'yarn' ? { YARN_CACHE_FOLDER: path.join(root, 'cache', template) } : {};
+  const create = async (name: string, ...args: string[]): Promise<void> => {
+    const output = await run(process.execPath, [cli, name, '--template', template, '--package-manager', manager, '--yes', ...args], root, env);
+    assert.match(output, /Dependencies installed/);
+  };
   const script = (name: string, cwd = project) => run(manager, ['run', name], cwd);
 
   await create(template, '--ci', '--license', ...(kind === 'library' ? [] : ['--docker']));
